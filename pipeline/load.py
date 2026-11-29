@@ -1,3 +1,4 @@
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
 UPSERT_CUSTOMER = """
@@ -40,9 +41,9 @@ INSERT_REJECTED = """
 """
 
 
-def execute_many(conn, sql, rows):
+def execute_many(conn, statement, rows):
     with conn.cursor() as cur:
-        cur.executemany(sql, rows)
+        cur.executemany(statement, rows)
 
 
 def upsert_customers(conn, customers):
@@ -67,4 +68,5 @@ def insert_rejected(conn, rejected):
 
 
 def count_rows(conn, table):
-    return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    query = sql.SQL("SELECT COUNT(*) FROM {}").format(sql.Identifier(table))
+    return conn.execute(query).fetchone()[0]

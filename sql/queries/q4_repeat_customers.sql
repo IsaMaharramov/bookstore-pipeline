@@ -5,14 +5,11 @@ WITH completed_per_customer AS (
       AND customer_id <> 'UNKNOWN'
     GROUP BY customer_id
 ),
-all_customers AS (
-    SELECT COUNT(*) AS total
-    FROM dim_customer
-    WHERE customer_id <> 'UNKNOWN'
+counts AS (
+    SELECT (SELECT COUNT(*) FROM completed_per_customer WHERE orders > 1) AS repeat_customers,
+           (SELECT COUNT(*) FROM dim_customer WHERE customer_id <> 'UNKNOWN') AS all_customers
 )
-SELECT COUNT(*) FILTER (WHERE c.orders > 1) AS repeat_customers,
-       a.total AS all_customers,
-       ROUND(100.0 * COUNT(*) FILTER (WHERE c.orders > 1) / a.total, 2) AS repeat_pct
-FROM completed_per_customer AS c
-CROSS JOIN all_customers AS a
-GROUP BY a.total;
+SELECT repeat_customers,
+       all_customers,
+       ROUND(100.0 * repeat_customers / NULLIF(all_customers, 0), 2) AS repeat_pct
+FROM counts;
