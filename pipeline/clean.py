@@ -121,11 +121,15 @@ def clean_products(rows, stats):
             "category": map_value(row["category"], CATEGORY_MAP, "category"),
             "list_price": parse_price(row["price"]),
         }
-        if product["product_id"] in products:
-            raise ValueError(f"duplicate product {product['product_id']}")
-        if product["list_price"] is None:
-            stats["products: missing price"] += 1
-        products[product["product_id"]] = product
+        existing = products.get(product["product_id"])
+        if existing is None:
+            products[product["product_id"]] = product
+            if product["list_price"] is None:
+                stats["products: missing price"] += 1
+        elif existing == product:
+            stats["products: duplicate row removed"] += 1
+        else:
+            raise ValueError(f"conflicting rows for product {product['product_id']}")
     return list(products.values())
 
 

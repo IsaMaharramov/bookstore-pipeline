@@ -140,6 +140,20 @@ def test_product_price_and_category_are_cleaned():
     assert stats["products: missing price"] == 1
 
 
+def test_duplicate_product_rows_are_merged():
+    stats = Counter()
+    row = {"product_id": "P002", "title": "Kitab 2", "category": "Biznes", "price": "6.00"}
+    products = clean.clean_products([row, dict(row, category="biznes ")], stats)
+    assert len(products) == 1
+    assert stats["products: duplicate row removed"] == 1
+
+
+def test_conflicting_product_rows_raise():
+    row = {"product_id": "P002", "title": "Kitab 2", "category": "Biznes", "price": "6.00"}
+    with pytest.raises(ValueError):
+        clean.clean_products([row, dict(row, price="7.00")], Counter())
+
+
 def test_valid_order_is_cleaned():
     orders, rejected, _ = clean_one_file([order_row(status="COMPLETED", order_ts="09.08.2026 13:14")])
     assert rejected == []
