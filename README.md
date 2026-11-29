@@ -267,3 +267,9 @@ Q1 after loading `orders_2026_11_01.csv`. The 8 refunds lower August–October, 
 - Record each run in a load log table (file, time, rows read, inserted, updated, rejected), and skip files that were already loaded.
 - Move the SQL transformations into dbt with tests, and schedule the pipeline with an orchestrator such as Airflow.
 - Run the tests in CI on every push.
+
+---
+
+Time spent: about 6 hours.
+
+AI tools: I worked with Claude as a pair programmer. I reviewed, tested and changed its output, wrote some parts myself, and can explain and edit any part of the code.
