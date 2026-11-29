@@ -114,7 +114,14 @@ All counts come from the supplied files. `tests/test_real_data.py` asserts them.
 | Empty customer ID | 44 orders. | Kept and linked to an `UNKNOWN` customer. The sale happened and the money is real, so dropping it would understate revenue. It appears as `Naməlum` in the city report. |
 | Unknown product | 25 orders for `P999`, which is not in the catalog (27 rows before removing one duplicate and one negative quantity). | Kept and linked to an `UNKNOWN` product, for the same reason. It is excluded from the book rankings (Q2, Q5) but counted in monthly and city revenue. |
 
-Checked and found clean: order prices always equal the catalog price, no signup date is after the customer's first order, and every customer has at least one order.
+Checked and found clean:
+
+- All four files are UTF-8 without a byte order mark, and every line has the expected number of fields.
+- Order prices always equal the catalog price.
+- No signup date is after the customer's first order, and every customer has at least one order.
+- After removing the copies, order IDs run from O000001 to O002400 with no gaps, so no orders are missing from the file.
+- Valid quantities are 1 to 4, with no outliers.
+- 99 names belong to more than one customer ID, 25 of them even in the same city. Their emails and signup dates are all different, so they are different people with common names, not duplicates. Emails are unique.
 
 Row reconciliation for the main file: 2,425 rows read − 25 duplicates − 18 rejected = 2,382 rows in `fact_orders` (1,943 completed, 253 cancelled, 186 refunded).
 
@@ -199,6 +206,20 @@ Reasons for this design:
 - Money uses `NUMERIC`, never floating point.
 - `dim_date` makes the monthly report a simple join and gives readable month names.
 
+### Normal forms
+
+I checked the source files against the normal forms before choosing the model:
+
+- 1NF: every value is atomic and there are no repeating groups. Each order has one product, and no cell holds a list. The raw files break 1NF in one way: because of the duplicate rows, `customer_id` and `order_id` are not unique. Removing the copies and declaring primary keys fixes this.
+- 2NF: each file has a single-column key, so no column can depend on only part of a key.
+- 3NF: no non-key column depends on another non-key column. City and category have no attributes of their own, so they stay plain columns instead of separate tables. In the supplied orders `unit_price` always equals the catalog price, which looks like `product_id → unit_price`. It stays on the order because it is the price at the time of sale and stops matching once the catalog changes.
+
+Where the model leaves 3NF on purpose:
+
+- In `dim_date`, `month_name` depends on `month`, which is not a key. This is the usual trade in a star schema: dates never change, so the repetition cannot go out of sync, and reports need no extra join or date formatting.
+- `revenue` follows from `quantity * unit_price`. It is a generated column, so it cannot disagree with its inputs.
+- `rejected_orders` is a log, not part of the model. `raw_row` depends on `order_id` and `source_file` but not on `reason`, so a row with two reasons would store its raw data twice. The pipeline gives each rejected row one reason.
+
 ## Idempotency and the incremental load
 
 Every write is an upsert on the natural key:
@@ -210,6 +231,8 @@ Every write is an upsert on the natural key:
 Running the same file twice therefore leaves the database unchanged.
 
 `orders_2026_11_01.csv` has 68 rows: 60 new orders from 1 November and 8 earlier orders that changed from completed to refunded. Loading it inserts 60 rows (2,382 → 2,442) and updates the 8 statuses. Loading it again changes nothing.
+
+The new file has the same problems as the main one (three timestamp formats, status in mixed case, one empty customer ID) and goes through the same cleaning. The 8 changed orders differ from the earlier file only in status. Their timestamps, quantities and prices are identical, which is why status is the only column the upsert updates.
 
 The `WHERE fact_orders.status = 'completed'` guard treats cancelled and refunded as final states. If the older August–October file is loaded again after the November file, the refunds are not reverted to completed. `tests/test_idempotency.py` covers all three cases.
 
