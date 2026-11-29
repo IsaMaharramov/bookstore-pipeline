@@ -15,5 +15,13 @@ services:
       timeout: 3s
       retries: 30
 
+  pipeline:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://bookstore:bookstore@db:5432/bookstore
+    depends_on:
+      db:
+        condition: service_healthy
+
 volumes:
   pgdata:
