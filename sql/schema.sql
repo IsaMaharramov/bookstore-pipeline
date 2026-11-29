@@ -34,6 +34,14 @@ CREATE TABLE IF NOT EXISTS fact_orders (
     revenue      NUMERIC(12, 2) GENERATED ALWAYS AS (quantity * unit_price) STORED
 );
 
+CREATE TABLE IF NOT EXISTS rejected_orders (
+    order_id     TEXT NOT NULL,
+    source_file  TEXT NOT NULL,
+    reason       TEXT NOT NULL,
+    raw_row      JSONB NOT NULL,
+    PRIMARY KEY (order_id, source_file, reason)
+);
+
 INSERT INTO dim_customer (customer_id, full_name, city, signup_date, email)
 VALUES ('UNKNOWN', 'Naməlum müştəri', 'Naməlum', NULL, NULL)
 ON CONFLICT (customer_id) DO NOTHING;
