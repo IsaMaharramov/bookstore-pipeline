@@ -24,5 +24,5 @@ def postgres_url():
 def database(postgres_url, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", postgres_url)
     with connect() as conn:
-        conn.execute("DROP TABLE IF EXISTS fact_orders, rejected_orders, dim_date, dim_product, dim_customer CASCADE")
+        conn.execute("DROP TABLE IF EXISTS fact_orders, rejected_orders, load_log, dim_date, dim_product, dim_customer CASCADE")
     return postgres_url

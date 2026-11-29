@@ -8,6 +8,7 @@ from pipeline.db import connect
 from pipeline.extract import DATA_DIR
 
 QUERY_DIR = Path(__file__).resolve().parent.parent / "sql" / "queries"
+MAIN_FILE = str(DATA_DIR / "orders_2026_08_10.csv")
 NEW_FILE = str(DATA_DIR / "orders_2026_11_01.csv")
 
 
@@ -63,6 +64,7 @@ def test_failed_error_check_rolls_back_the_whole_load(database, monkeypatch):
     with pytest.raises(run.QualityCheckFailed):
         run.main([])
     assert scalar("SELECT to_regclass('public.fact_orders')") is None
+    assert scalar("SELECT to_regclass('public.load_log')") is None
 
 
 def test_q1_monthly_revenue(database):
@@ -122,3 +124,25 @@ def test_incremental_load_adds_november_and_applies_refunds(database):
         (2026, 10, "October", Decimal("15212.60"), 673, 819),
         (2026, 11, "November", Decimal("941.10"), 50, 60),
     ]
+
+
+def test_load_log_records_each_file_per_run(database):
+    run.main([])
+    run.main([NEW_FILE])
+    run.main([NEW_FILE])
+    run.main([])
+    assert fetch("SELECT source_file, rows_read, inserted, updated, rejected FROM load_log ORDER BY load_id") == [
+        ("orders_2026_08_10.csv", 2425, 2382, 0, 18),
+        ("orders_2026_11_01.csv", 68, 60, 8, 0),
+        ("orders_2026_11_01.csv", 68, 0, 0, 0),
+        ("orders_2026_08_10.csv", 2425, 0, 0, 18),
+    ]
+
+
+def test_load_log_two_files_in_one_run_share_the_load_time(database):
+    run.main([MAIN_FILE, NEW_FILE])
+    assert fetch("SELECT source_file, inserted, updated FROM load_log ORDER BY load_id") == [
+        ("orders_2026_08_10.csv", 2382, 0),
+        ("orders_2026_11_01.csv", 60, 8),
+    ]
+    assert scalar("SELECT COUNT(DISTINCT loaded_at) FROM load_log") == 1

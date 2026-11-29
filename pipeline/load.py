@@ -31,7 +31,7 @@ UPSERT_ORDER = """
     VALUES (%(order_id)s, %(customer_id)s, %(product_id)s, %(date_key)s, %(order_ts)s, %(status)s, %(quantity)s, %(unit_price)s)
     ON CONFLICT (order_id) DO UPDATE SET
         status = EXCLUDED.status
-    WHERE fact_orders.status = 'completed'
+    WHERE fact_orders.status = 'completed' AND EXCLUDED.status <> fact_orders.status
 """
 
 INSERT_REJECTED = """
@@ -40,10 +40,16 @@ INSERT_REJECTED = """
     ON CONFLICT (order_id, source_file, reason) DO NOTHING
 """
 
+INSERT_LOAD_LOG = """
+    INSERT INTO load_log (source_file, rows_read, inserted, updated, rejected)
+    VALUES (%(source_file)s, %(rows_read)s, %(inserted)s, %(updated)s, %(rejected)s)
+"""
+
 
 def execute_many(conn, statement, rows):
     with conn.cursor() as cur:
         cur.executemany(statement, rows)
+        return cur.rowcount
 
 
 def upsert_customers(conn, customers):
@@ -59,12 +65,16 @@ def insert_dates(conn, dates):
 
 
 def upsert_orders(conn, orders):
-    execute_many(conn, UPSERT_ORDER, orders)
+    return execute_many(conn, UPSERT_ORDER, orders)
 
 
 def insert_rejected(conn, rejected):
     rows = [{**row, "raw_row": Jsonb(row["raw_row"])} for row in rejected]
     execute_many(conn, INSERT_REJECTED, rows)
+
+
+def insert_load_log(conn, entry):
+    conn.execute(INSERT_LOAD_LOG, entry)
 
 
 def count_rows(conn, table):

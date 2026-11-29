@@ -42,6 +42,16 @@ CREATE TABLE IF NOT EXISTS rejected_orders (
     PRIMARY KEY (order_id, source_file, reason)
 );
 
+CREATE TABLE IF NOT EXISTS load_log (
+    load_id      INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source_file  TEXT NOT NULL,
+    loaded_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    rows_read    INTEGER NOT NULL,
+    inserted     INTEGER NOT NULL,
+    updated      INTEGER NOT NULL,
+    rejected     INTEGER NOT NULL
+);
+
 INSERT INTO dim_customer (customer_id, full_name, city, signup_date, email)
 VALUES ('UNKNOWN', 'Naməlum müştəri', 'Naməlum', NULL, NULL)
 ON CONFLICT (customer_id) DO NOTHING;
