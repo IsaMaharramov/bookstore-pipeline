@@ -133,6 +133,54 @@ These rules change no row in the supplied files. They exist so that a new monthl
 
 Star schema in `sql/schema.sql`:
 
+```mermaid
+erDiagram
+    dim_customer ||--o{ fact_orders : "places"
+    dim_product ||--o{ fact_orders : "is sold in"
+    dim_date ||--o{ fact_orders : "is the day of"
+
+    fact_orders {
+        text order_id PK
+        text customer_id FK
+        text product_id FK
+        integer date_key FK
+        timestamp order_ts
+        text status "completed, cancelled or refunded"
+        integer quantity "greater than 0"
+        numeric unit_price "price paid, 0 or more"
+        numeric revenue "generated: quantity * unit_price"
+    }
+    dim_customer {
+        text customer_id PK
+        text full_name
+        text city
+        date signup_date
+        text email
+    }
+    dim_product {
+        text product_id PK
+        text title
+        text category
+        numeric list_price
+    }
+    dim_date {
+        integer date_key PK "YYYYMMDD"
+        date full_date UK
+        smallint year
+        smallint month
+        text month_name
+        smallint day_of_week
+    }
+    rejected_orders {
+        text order_id PK
+        text source_file PK
+        text reason PK
+        jsonb raw_row "source row as read"
+    }
+```
+
+`rejected_orders` stands apart on purpose. It keeps rows that failed validation, so it has no foreign keys to the dimensions.
+
 | Table | Grain | Key |
 |---|---|---|
 | `fact_orders` | one row per order; every order in the data has exactly one product | `order_id` |
@@ -274,6 +322,7 @@ Q1 after loading `orders_2026_11_01.csv`. The 8 refunds lower August–October, 
 - Send unknown cities and categories to a quarantine table and alert, instead of stopping the run.
 - Use a source `updated_at` field, if the shop can provide one, to decide which status is newer instead of relying on the status order.
 - Record each run in a load log table (file, time, rows read, inserted, updated, rejected), and skip files that were already loaded.
+- Manage schema changes with migration files, for example with Alembic. `CREATE TABLE IF NOT EXISTS` does not change a table that already exists, so a new column added to `schema.sql` would not reach a database created earlier.
 - Move the SQL transformations into dbt with tests, and schedule the pipeline with an orchestrator such as Airflow.
 
 ---
