@@ -1,5 +1,7 @@
 # Bookstore sales pipeline
 
+[![tests](https://github.com/IsaMaharramov/bookstore-pipeline/actions/workflows/tests.yml/badge.svg)](https://github.com/IsaMaharramov/bookstore-pipeline/actions/workflows/tests.yml)
+
 A small, repeatable pipeline for an online bookstore. It reads the CSV exports, cleans them, and loads them into a PostgreSQL star schema. It then answers the monthly management questions with SQL.
 
 ## How to run
@@ -42,10 +44,15 @@ The connection string defaults to `postgresql://bookstore:bookstore@localhost:54
 ### Tests
 
 ```
+python -m pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-`tests/test_clean.py` covers each cleaning rule. `tests/test_real_data.py` checks the row counts quoted below against the real files. `tests/test_idempotency.py` runs the pipeline twice against the database and compares the state. It loads both order files into the database set by `DATABASE_URL`, and is skipped when no database is reachable.
+- `tests/test_clean.py`: one or more tests per cleaning rule. No database needed.
+- `tests/test_real_data.py`: the row counts quoted below, computed from the real files. No database needed.
+- `tests/test_idempotency.py` and `tests/test_database.py`: integration tests. `tests/conftest.py` starts a throwaway PostgreSQL 16 container with Testcontainers. The tests run the real pipeline against it and check row counts, the five SQL results, idempotency, the incremental load, and the rollback on a failed check. Each test starts from empty tables, and the container is removed when the run finishes. These tests need Docker. Without it they are skipped locally and fail in CI.
+
+GitHub Actions (`.github/workflows/tests.yml`) runs the whole test suite and the `docker compose` flow on every push.
 
 ## Project layout
 
@@ -61,7 +68,9 @@ sql/
   schema.sql   star schema
   queries/     q1 ... q5
 tests/
+  conftest.py  throwaway PostgreSQL container for the integration tests
 data/          source CSV files
+.github/workflows/tests.yml   runs the tests and the docker compose flow on every push
 ```
 
 ## How a run works
@@ -266,7 +275,6 @@ Q1 after loading `orders_2026_11_01.csv`. The 8 refunds lower August–October, 
 - Use a source `updated_at` field, if the shop can provide one, to decide which status is newer instead of relying on the status order.
 - Record each run in a load log table (file, time, rows read, inserted, updated, rejected), and skip files that were already loaded.
 - Move the SQL transformations into dbt with tests, and schedule the pipeline with an orchestrator such as Airflow.
-- Run the tests in CI on every push.
 
 ---
 
