@@ -50,7 +50,7 @@ python -m pytest
 
 - `tests/test_clean.py`: one or more tests per cleaning rule. No database needed.
 - `tests/test_real_data.py`: the row counts quoted below, computed from the real files. No database needed.
-- `tests/test_idempotency.py` and `tests/test_database.py`: integration tests. `tests/conftest.py` starts a throwaway PostgreSQL 16 container with Testcontainers. The tests run the real pipeline against it and check row counts, the five SQL results, idempotency, the incremental load, and the rollback on a failed check. Each test starts from empty tables, and the container is removed when the run finishes. These tests need Docker. Without it they are skipped locally and fail in CI.
+- `tests/test_idempotency.py` and `tests/test_database.py`: integration tests. `tests/conftest.py` starts a throwaway PostgreSQL 16 container with Testcontainers. The tests run the real pipeline against it and check row counts, the five SQL results, idempotency, the incremental load, the load log, and the rollback on a failed check. Each test starts from empty tables, and the container is removed when the run finishes. These tests need Docker. Without it they are skipped locally and fail in CI.
 
 GitHub Actions (`.github/workflows/tests.yml`) runs the whole test suite and the `docker compose` flow on every push.
 
@@ -77,7 +77,7 @@ data/          source CSV files
 
 1. `run.py` reads `customers.csv` and `products.csv` and cleans them. It then cleans each order file given on the command line (default: `orders_2026_08_10.csv`).
 2. Rows that cannot be valid are collected as rejected rows with a reason. Everything else becomes a clean record.
-3. In one database transaction it creates the schema if needed and upserts the dimensions, dates, orders and rejected rows. It then runs the data-quality checks.
+3. In one database transaction it creates the schema if needed and upserts the dimensions, dates, orders and rejected rows. For each order file it writes one row to `load_log`. It then runs the data-quality checks.
 4. If an error-level check fails, the transaction is rolled back and nothing is written. Warnings are printed but do not stop the load.
 
 ## Data problems and decisions
@@ -184,9 +184,18 @@ erDiagram
         text reason PK
         jsonb raw_row "source row as read"
     }
+    load_log {
+        integer load_id PK
+        text source_file
+        timestamptz loaded_at
+        integer rows_read
+        integer inserted
+        integer updated
+        integer rejected
+    }
 ```
 
-`rejected_orders` stands apart on purpose. It keeps rows that failed validation, so it has no foreign keys to the dimensions.
+`rejected_orders` and `load_log` stand apart on purpose. They record what happened during loading, not sales, so they have no foreign keys to the dimensions.
 
 | Table | Grain | Key |
 |---|---|---|
@@ -195,6 +204,7 @@ erDiagram
 | `dim_product` | one row per book | `product_id` |
 | `dim_date` | one row per calendar day that has orders | `date_key` (YYYYMMDD) |
 | `rejected_orders` | one row per rejected source row and reason | `order_id, source_file, reason` |
+| `load_log` | one row per order file per run | `load_id` |
 
 Reasons for this design:
 
@@ -226,15 +236,31 @@ Every write is an upsert on the natural key:
 
 - Dimensions: `ON CONFLICT DO UPDATE`. For products, a missing price never overwrites a known one (`COALESCE`).
 - Dates and rejected rows: `ON CONFLICT DO NOTHING`.
-- Orders: `ON CONFLICT (order_id) DO UPDATE SET status = EXCLUDED.status WHERE fact_orders.status = 'completed'`.
+- Orders: `ON CONFLICT (order_id) DO UPDATE SET status = EXCLUDED.status WHERE fact_orders.status = 'completed' AND EXCLUDED.status <> fact_orders.status`. A row is only rewritten when its status really changes.
 
-Running the same file twice therefore leaves the database unchanged.
+Running the same file twice therefore leaves the data unchanged. The only table that grows is `load_log`, which records every load by design.
 
 `orders_2026_11_01.csv` has 68 rows: 60 new orders from 1 November and 8 earlier orders that changed from completed to refunded. Loading it inserts 60 rows (2,382 → 2,442) and updates the 8 statuses. Loading it again changes nothing.
 
 The new file has the same problems as the main one (three timestamp formats, status in mixed case, one empty customer ID) and goes through the same cleaning. The 8 changed orders differ from the earlier file only in status. Their timestamps, quantities and prices are identical, which is why status is the only column the upsert updates.
 
 The `WHERE fact_orders.status = 'completed'` guard treats cancelled and refunded as final states. If the older August–October file is loaded again after the November file, the refunds are not reverted to completed. `tests/test_idempotency.py` covers all three cases.
+
+### Load log
+
+Every run writes one row per order file to `load_log`, in the same transaction as the load. After the main load, the November file, and the November file again:
+
+| load_id | source_file | rows_read | inserted | updated | rejected |
+|---|---|---|---|---|---|
+| 1 | orders_2026_08_10.csv | 2425 | 2382 | 0 | 18 |
+| 2 | orders_2026_11_01.csv | 68 | 60 | 8 | 0 |
+| 3 | orders_2026_11_01.csv | 68 | 0 | 0 | 0 |
+
+- `inserted` is the growth of `fact_orders` while the file loads. `updated` is the number of rows the upsert changed (from the cursor's row count) minus the inserted ones.
+- The third row shows idempotency from inside the database: the same file again inserts and updates nothing.
+- `rejected` counts the file's rejected rows on every run, because the file still contains them.
+- `loaded_at` is the transaction time, so files loaded in one run share it. It is a `TIMESTAMPTZ`, because it records when the server did the work, unlike `order_ts`, which is the shop's local time.
+- A load that fails a check is rolled back together with its log row, so the log lists only loads that really happened.
 
 ## Data-quality checks
 
@@ -344,7 +370,7 @@ Q1 after loading `orders_2026_11_01.csv`. The 8 refunds lower August–October, 
 - Keep the history of customer attributes (slowly changing dimension type 2), so an order stays in the city where the customer lived at the time.
 - Send unknown cities and categories to a quarantine table and alert, instead of stopping the run.
 - Use a source `updated_at` field, if the shop can provide one, to decide which status is newer instead of relying on the status order.
-- Record each run in a load log table (file, time, rows read, inserted, updated, rejected), and skip files that were already loaded.
+- Store a hash of each file in `load_log` and skip files that were already loaded. Also log failed runs, in a separate transaction, so they leave a trace too.
 - Manage schema changes with migration files, for example with Alembic. `CREATE TABLE IF NOT EXISTS` does not change a table that already exists, so a new column added to `schema.sql` would not reach a database created earlier.
 - Move the SQL transformations into dbt with tests, and schedule the pipeline with an orchestrator such as Airflow.
 
