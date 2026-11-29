@@ -1,18 +1,113 @@
 # Bookstore sales pipeline
 
-Python pipeline that cleans the bookstore CSV exports and loads them into a PostgreSQL star schema for monthly reporting.
+A small, repeatable pipeline for an online bookstore. It reads the CSV exports, cleans them, and loads them into a PostgreSQL star schema. It then answers the monthly management questions with SQL.
 
 ## How to run
 
-Requirements: Python 3.11+, Docker.
+### With Docker (one command)
+
+```
+docker compose up --build
+```
+
+This starts PostgreSQL, runs the main load (`customers.csv`, `products.csv`, `orders_2026_08_10.csv`) and the data-quality checks, then prints the five SQL results. Running it again gives the same database state.
+
+Incremental load of the 1 November file:
+
+```
+docker compose run --rm pipeline python -m pipeline.run data/orders_2026_11_01.csv
+docker compose run --rm pipeline python -m pipeline.report
+```
+
+Start again from an empty database:
+
+```
+docker compose down -v
+```
+
+### Locally
+
+Requires Python 3.11+ and a PostgreSQL database. The compose file exposes one on `localhost:5433`.
 
 ```
 docker compose up -d db
 python -m pip install -r requirements.txt
 python -m pipeline.run
+python -m pipeline.run data/orders_2026_11_01.csv
+python -m pipeline.report
 ```
 
-The database listens on `localhost:5433` (user, password and database are all `bookstore`). Set `DATABASE_URL` to use another database; see `.env.example`.
+The connection string defaults to `postgresql://bookstore:bookstore@localhost:5433/bookstore`. Set `DATABASE_URL` to use another database (see `.env.example`).
+
+### Tests
+
+```
+python -m pytest
+```
+
+`tests/test_clean.py` covers each cleaning rule. `tests/test_real_data.py` checks the row counts quoted below against the real files. `tests/test_idempotency.py` runs the pipeline twice against the database and compares the state; it is skipped when no database is reachable.
+
+## Project layout
+
+```
+pipeline/
+  extract.py   read CSV files
+  clean.py     all cleaning rules, one small function per rule
+  load.py      upserts into PostgreSQL
+  checks.py    post-load data-quality checks
+  run.py       entry point: clean -> load -> check, in one transaction
+  report.py    runs every file in sql/queries and prints the results
+sql/
+  schema.sql   star schema
+  queries/     q1 ... q5
+tests/
+data/          source CSV files
+```
+
+## How a run works
+
+1. `run.py` reads `customers.csv` and `products.csv` and cleans them. It then cleans each order file given on the command line (default: `orders_2026_08_10.csv`).
+2. Rows that cannot be valid are collected as rejected rows with a reason. Everything else becomes a clean record.
+3. In one database transaction it creates the schema if needed and upserts the dimensions, dates, orders and rejected rows. It then runs the data-quality checks.
+4. If an error-level check fails, the transaction is rolled back and nothing is written. Warnings are printed but do not stop the load.
+
+## Data problems and decisions
+
+All counts come from the supplied files. `tests/test_real_data.py` asserts them.
+
+### customers.csv (326 rows)
+
+| Problem | Evidence | Decision |
+|---|---|---|
+| Duplicate customer IDs | 6 IDs appear twice (C0038, C0100, C0207, C0266, C0285, C0291). The two rows differ only in name case (`ELNUR BABAYEVA` vs `Elnur Babayeva`). | Keep one row per ID and title-case names written in capitals. 326 rows become 320 customers. If two rows with the same ID ever differ in anything else, the run stops instead of guessing. |
+| City written 15 ways | `Bakı`, ` Bakı`, `Baki`, `BAKU`, `baku `, `Sumqayit`, `SUMGAIT`, `Gence`, `GANJA`, `Sheki`, `Lenkeran`, ...; 75 values have leading or trailing spaces. | Trim, lowercase and map to 5 cities (Bakı, Sumqayıt, Gəncə, Şəki, Lənkəran) with an explicit dictionary. An unknown spelling stops the run, so a new city cannot silently appear as a separate group. |
+| Three date formats | `2024-07-04` (180), `19.06.2025` (77), `14/03/2025` (69). | Parse all three. Slash and dot dates are day-first: 39 slash dates and 53 dot dates have a first number above 12, and none has a second number above 12. |
+| Missing email | 20 customers. | Store NULL. A missing email does not make the customer or their orders less real. |
+
+### products.csv (60 rows)
+
+| Problem | Evidence | Decision |
+|---|---|---|
+| Price in four formats | `6.00`, `25,00`, `22 AZN`, `12.5 AZN`. | Remove `AZN`, use a dot as the decimal separator, store as `NUMERIC(10,2)`. |
+| Missing price | P001 and P045. | Fill from orders: P001 always sold at 12.50 and P045 always at 18.00. A price is filled only when every order of the product has the same price. Revenue never uses this column; it uses the price on the order. |
+| Category spelled many ways | `biznes ` / `Biznes`, `TARIX` / `Tarix`, `usaq kitablari` / `Uşaq kitabları`, `texnologiya` / `Texnologiya`, `BƏDİİ` / `bədii ədəbiyyat`. | Map to 5 categories with a dictionary. |
+| `IT` as a category | 5 books. | Merged into Texnologiya. Every other variant in the file is a different spelling of the same category, and a 60-book shop is unlikely to split IT from technology. If IT were kept separate, Q5 would get one more row (P043, 800.00). |
+| Lowercasing `İ` | In Python, `"BƏDİİ".lower()` returns `"bədi̇i̇"`: the dotted capital I becomes `i` plus a combining dot, so it does not match `"bədii"`. | Replace `İ` with `i` before lowercasing (`normalize_key` in `clean.py`). Covered by a test. |
+
+### orders_2026_08_10.csv (2,425 rows)
+
+| Problem | Evidence | Decision |
+|---|---|---|
+| Exact duplicate rows | 25 rows are identical copies. No order ID appears with different contents. | Drop the copies. 2,400 unique orders remain. A duplicate ID with different contents would stop the run. |
+| Three timestamp formats | `2026-10-28T03:29:40`, `2026-09-06 17:19:32`, `05.10.2026 22:15`. | Parse all three. All results fall between 1 August and 31 October 2026, which confirms the day-first reading. |
+| Status in mixed case | `completed`, `Completed`, `COMPLETED`, `cancelled`, `refunded`. | Lowercase and trim. Only these three values are allowed, also enforced by a CHECK constraint. |
+| Negative quantity | 18 orders (-1 to -4). 11 of them are marked completed. | Rejected into `rejected_orders` with the reason and the raw row. They are not returns, because returns have their own `refunded` status, and a completed order of minus one book is impossible. Taking the absolute value would be a guess. |
+| Empty customer ID | 44 orders. | Kept and linked to an `UNKNOWN` customer. The sale happened and the money is real, so dropping it would understate revenue. It appears as `Naməlum` in the city report. |
+| Unknown product | 25 orders for `P999`, which is not in the catalog (27 rows before removing one duplicate and one negative quantity). | Kept and linked to an `UNKNOWN` product, for the same reason. It is excluded from the book rankings (Q2, Q5) but counted in monthly and city revenue. |
+
+Checked and found clean: order prices always equal the catalog price, no signup date is after the customer's first order, and every customer has at least one order.
+
+Row reconciliation for the main file: 2,425 rows read − 25 duplicates − 18 rejected = 2,382 rows in `fact_orders` (1,943 completed, 253 cancelled, 186 refunded).
 
 ## Data model
 
@@ -20,11 +115,144 @@ Star schema in `sql/schema.sql`:
 
 | Table | Grain | Key |
 |---|---|---|
-| `fact_orders` | one row per order (every order has exactly one product) | `order_id` |
+| `fact_orders` | one row per order; every order in the data has exactly one product | `order_id` |
 | `dim_customer` | one row per customer | `customer_id` |
 | `dim_product` | one row per book | `product_id` |
-| `dim_date` | one row per calendar day | `date_key` (YYYYMMDD) |
+| `dim_date` | one row per calendar day that has orders | `date_key` (YYYYMMDD) |
+| `rejected_orders` | one row per rejected source row and reason | `order_id, source_file, reason` |
 
-`dim_customer` and `dim_product` each contain an `UNKNOWN` row. Orders with an empty customer or a product that is not in the catalog point to it, so the sale is still counted and every fact row joins to its dimensions.
+Reasons for this design:
 
-`revenue` is a generated column (`quantity * unit_price`), so every query uses the same definition. CHECK constraints reject non-positive quantities and unknown statuses at the database level.
+- The source files are already split into customers, products and orders (third normal form). The warehouse keeps that split as a star, with the measures in one narrow fact table and descriptive attributes in the dimensions. Category stays a column of `dim_product` instead of a separate table. With 5 categories and one writer that standardises the spelling, an extra join would add nothing.
+- `unit_price` is stored on the order, not looked up from the product. It is the price paid at the time of sale, so revenue stays correct if the catalog price changes later.
+- `UNKNOWN` rows in `dim_customer` and `dim_product` let incomplete orders keep their revenue. Every fact row still joins to its dimensions with an inner join.
+- `revenue` is a generated column (`quantity * unit_price`), so every query uses the same definition.
+- CHECK constraints reject non-positive quantities, negative prices and unknown statuses at the database level, even if a future code change lets them through.
+- Money uses `NUMERIC`, never floating point.
+- `dim_date` makes the monthly report a simple join and gives readable month names.
+
+## Idempotency and the incremental load
+
+Every write is an upsert on the natural key:
+
+- Dimensions: `ON CONFLICT DO UPDATE`. For products, a missing price never overwrites a known one (`COALESCE`).
+- Dates and rejected rows: `ON CONFLICT DO NOTHING`.
+- Orders: `ON CONFLICT (order_id) DO UPDATE SET status = EXCLUDED.status WHERE fact_orders.status = 'completed'`.
+
+Running the same file twice therefore leaves the database unchanged.
+
+`orders_2026_11_01.csv` has 68 rows: 60 new orders from 1 November and 8 earlier orders that changed from completed to refunded. Loading it inserts 60 rows (2,382 → 2,442) and updates the 8 statuses. Loading it again changes nothing.
+
+The `WHERE fact_orders.status = 'completed'` guard treats cancelled and refunded as final states. If the older August–October file is loaded again after the November file, the refunds are not reverted to completed. `tests/test_idempotency.py` covers all three cases.
+
+## Data-quality checks
+
+`pipeline/checks.py` runs after every load, inside the same transaction.
+
+| Level | Check | Main load result |
+|---|---|---|
+| error | non-positive quantity | 0 |
+| error | negative unit price | 0 |
+| error | unknown status | 0 |
+| error | order dated in the future | 0 |
+| error | `date_key` does not match `order_ts` | 0 |
+| error | order pointing to a missing customer or product | 0 |
+| warning | orders with an empty or unknown customer | 44 |
+| warning | orders with an unknown product | 25 |
+| warning | products without a price | 0 |
+| warning | rejected order rows | 18 |
+
+An error rolls the whole load back. Warnings report the known gaps described above.
+
+## Revenue rule
+
+Revenue is `SUM(quantity * unit_price)` over orders with status `completed`.
+
+- A cancelled order was never paid.
+- A refunded order was paid and the money was returned, so it contributes nothing.
+
+The data has no refund date, so a refund cannot be placed in the month it happened. Excluding refunded orders from the month of sale is the most accurate option. For reference, the main load contains 45,499.00 AZN completed, 5,865.40 cancelled and 4,544.20 refunded.
+
+Order counts in Q1 are shown both ways: completed orders and all orders placed.
+
+## SQL results
+
+Each query is in `sql/queries/`. The results below are for the main load (`python -m pipeline.run`, before the 1 November file). `python -m pipeline.report` prints them.
+
+### Q1. Revenue and number of orders per month
+
+| year | month | revenue | completed_orders | orders_placed |
+|---|---|---|---|---|
+| 2026 | August | 15466.60 | 654 | 808 |
+| 2026 | September | 14768.80 | 613 | 755 |
+| 2026 | October | 15263.60 | 676 | 819 |
+
+### Q2. Top 5 books by revenue
+
+| product_id | title | category | units_sold | revenue |
+|---|---|---|---|---|
+| P038 | Kitab 38 | Tarix | 60 | 2100.00 |
+| P022 | Kitab 22 | Texnologiya | 48 | 1680.00 |
+| P007 | Kitab 7 | Biznes | 43 | 1505.00 |
+| P053 | Kitab 53 | Tarix | 48 | 1435.20 |
+| P006 | Kitab 6 | Biznes | 46 | 1375.40 |
+
+P008 sold more units (51) but earned less (1,275.00). Ranking by revenue and ranking by units give different answers.
+
+### Q3. Revenue and number of customers per city
+
+| city | revenue | customers |
+|---|---|---|
+| Bakı | 25288.40 | 181 |
+| Gəncə | 7434.40 | 55 |
+| Sumqayıt | 6885.00 | 51 |
+| Şəki | 3388.20 | 21 |
+| Lənkəran | 1636.80 | 11 |
+| Naməlum | 866.20 | 0 |
+
+`customers` counts distinct customers with at least one completed order. Bakı has 182 registered customers, 181 of whom have a completed order. `Naməlum` is the revenue from orders without a customer ID. It counts as 0 customers because it is not one person.
+
+### Q4. Share of customers with more than one order
+
+| repeat_customers | all_customers | repeat_pct |
+|---|---|---|
+| 315 | 320 | 98.44 |
+
+This uses completed orders and all registered customers as the denominator, and excludes the `UNKNOWN` customer.
+
+- Counting orders of any status: 318 of 320 (99.38%).
+- Using only customers who bought as the denominator: 315 of 319 (98.75%).
+
+The share is high because 2,400 orders over 320 customers is 7.5 orders per customer on average.
+
+### Q5. Top book per category by revenue (window function)
+
+| category | product_id | title | revenue |
+|---|---|---|---|
+| Bədii ədəbiyyat | P029 | Kitab 29 | 1232.00 |
+| Biznes | P007 | Kitab 7 | 1505.00 |
+| Tarix | P038 | Kitab 38 | 2100.00 |
+| Texnologiya | P022 | Kitab 22 | 1680.00 |
+| Uşaq kitabları | P003 | Kitab 3 | 1144.00 |
+
+The query uses `RANK()`, not `ROW_NUMBER()`, so if two books tie for first place, both are shown. There are no ties in this data.
+
+### After the incremental load
+
+Q1 after loading `orders_2026_11_01.csv`. The 8 refunds lower August–October, and November appears:
+
+| year | month | revenue | completed_orders | orders_placed |
+|---|---|---|---|---|
+| 2026 | August | 15429.60 | 652 | 808 |
+| 2026 | September | 14720.30 | 610 | 755 |
+| 2026 | October | 15212.60 | 673 | 819 |
+| 2026 | November | 941.10 | 50 | 60 |
+
+## What I would do with more time
+
+- Keep the history of customer attributes (slowly changing dimension type 2), so an order stays in the city where the customer lived at the time.
+- Send unknown cities and categories to a quarantine table and alert, instead of stopping the run.
+- Use a source `updated_at` field, if the shop can provide one, to decide which status is newer instead of relying on the status order.
+- Record each run in a load log table (file, time, rows read, inserted, updated, rejected), and skip files that were already loaded.
+- Move the SQL transformations into dbt with tests, and schedule the pipeline with an orchestrator such as Airflow.
+- Run the tests in CI on every push.
