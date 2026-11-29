@@ -10,7 +10,7 @@ A small, repeatable pipeline for an online bookstore. It reads the CSV exports, 
 docker compose up --build
 ```
 
-This starts PostgreSQL, runs the main load (`customers.csv`, `products.csv`, `orders_2026_08_10.csv`) and the data-quality checks, then prints the five SQL results. Running it again gives the same database state.
+This starts PostgreSQL, runs the main load (`customers.csv`, `products.csv`, `orders_2026_08_10.csv`) and the data-quality checks, then prints the five SQL results. The `pipeline` container exits when it is done while the database keeps running; press Ctrl+C to stop it. Running it again gives the same database state.
 
 Incremental load of the 1 November file:
 
@@ -45,7 +45,7 @@ The connection string defaults to `postgresql://bookstore:bookstore@localhost:54
 python -m pytest
 ```
 
-`tests/test_clean.py` covers each cleaning rule. `tests/test_real_data.py` checks the row counts quoted below against the real files. `tests/test_idempotency.py` runs the pipeline twice against the database and compares the state; it is skipped when no database is reachable.
+`tests/test_clean.py` covers each cleaning rule. `tests/test_real_data.py` checks the row counts quoted below against the real files. `tests/test_idempotency.py` runs the pipeline twice against the database and compares the state. It loads both order files into the database set by `DATABASE_URL`, and is skipped when no database is reachable.
 
 ## Project layout
 
@@ -99,7 +99,7 @@ All counts come from the supplied files. `tests/test_real_data.py` asserts them.
 | Problem | Evidence | Decision |
 |---|---|---|
 | Exact duplicate rows | 25 rows are identical copies. No order ID appears with different contents. | Drop the copies. 2,400 unique orders remain. A duplicate ID with different contents would stop the run. |
-| Three timestamp formats | `2026-10-28T03:29:40`, `2026-09-06 17:19:32`, `05.10.2026 22:15`. | Parse all three. All results fall between 1 August and 31 October 2026, which confirms the day-first reading. |
+| Three timestamp formats | `2026-10-28T03:29:40` (865), `2026-09-06 17:19:32` (799), `05.10.2026 22:15` (761, no seconds). | Parse all three. The dot format is day-first: 480 of these timestamps have a first number above 12 and none has a second number above 12. All results fall between 1 August and 31 October 2026. The files have no time zone, so timestamps are stored as the shop's local time (`TIMESTAMP` without time zone). |
 | Status in mixed case | `completed`, `Completed`, `COMPLETED`, `cancelled`, `refunded`. | Lowercase and trim. Only these three values are allowed, also enforced by a CHECK constraint. |
 | Negative quantity | 18 orders (-1 to -4). 11 of them are marked completed. | Rejected into `rejected_orders` with the reason and the raw row. They are not returns, because returns have their own `refunded` status, and a completed order of minus one book is impossible. Taking the absolute value would be a guess. |
 | Empty customer ID | 44 orders. | Kept and linked to an `UNKNOWN` customer. The sale happened and the money is real, so dropping it would understate revenue. It appears as `Naməlum` in the city report. |
@@ -108,6 +108,17 @@ All counts come from the supplied files. `tests/test_real_data.py` asserts them.
 Checked and found clean: order prices always equal the catalog price, no signup date is after the customer's first order, and every customer has at least one order.
 
 Row reconciliation for the main file: 2,425 rows read − 25 duplicates − 18 rejected = 2,382 rows in `fact_orders` (1,943 completed, 253 cancelled, 186 refunded).
+
+### Safeguards for future files
+
+These rules change no row in the supplied files. They exist so that a new monthly file cannot load bad data silently:
+
+- An unknown city or category spelling stops the run and shows the value, so the dictionary is extended on purpose.
+- A date, timestamp or price in a format that cannot be read stops the run for customers and products. In orders, the row is rejected as an unparseable value.
+- Orders with a missing or negative unit price, or with a status other than completed, cancelled or refunded, are rejected with that reason.
+- A customer or product ID that is not empty but is missing from the master files is mapped to `UNKNOWN`, like the empty ones.
+- Two rows with the same customer, product or order ID but different contents stop the run instead of one being picked silently.
+- Emails are trimmed and lowercased, and repeated spaces in names and titles are collapsed.
 
 ## Data model
 
@@ -181,11 +192,11 @@ Each query is in `sql/queries/`. The results below are for the main load (`pytho
 
 ### Q1. Revenue and number of orders per month
 
-| year | month | revenue | completed_orders | orders_placed |
-|---|---|---|---|---|
-| 2026 | August | 15466.60 | 654 | 808 |
-| 2026 | September | 14768.80 | 613 | 755 |
-| 2026 | October | 15263.60 | 676 | 819 |
+| year | month | month_name | revenue | completed_orders | orders_placed |
+|---|---|---|---|---|---|
+| 2026 | 8 | August | 15466.60 | 654 | 808 |
+| 2026 | 9 | September | 14768.80 | 613 | 755 |
+| 2026 | 10 | October | 15263.60 | 676 | 819 |
 
 ### Q2. Top 5 books by revenue
 
@@ -223,7 +234,7 @@ This uses completed orders and all registered customers as the denominator, and 
 - Counting orders of any status: 318 of 320 (99.38%).
 - Using only customers who bought as the denominator: 315 of 319 (98.75%).
 
-The share is high because 2,400 orders over 320 customers is 7.5 orders per customer on average.
+The share is high because there are 1,907 completed orders with a known customer for 320 customers, about 6 per customer on average.
 
 ### Q5. Top book per category by revenue (window function)
 
@@ -241,12 +252,12 @@ The query uses `RANK()`, not `ROW_NUMBER()`, so if two books tie for first place
 
 Q1 after loading `orders_2026_11_01.csv`. The 8 refunds lower August–October, and November appears:
 
-| year | month | revenue | completed_orders | orders_placed |
-|---|---|---|---|---|
-| 2026 | August | 15429.60 | 652 | 808 |
-| 2026 | September | 14720.30 | 610 | 755 |
-| 2026 | October | 15212.60 | 673 | 819 |
-| 2026 | November | 941.10 | 50 | 60 |
+| year | month | month_name | revenue | completed_orders | orders_placed |
+|---|---|---|---|---|---|
+| 2026 | 8 | August | 15429.60 | 652 | 808 |
+| 2026 | 9 | September | 14720.30 | 610 | 755 |
+| 2026 | 10 | October | 15212.60 | 673 | 819 |
+| 2026 | 11 | November | 941.10 | 50 | 60 |
 
 ## What I would do with more time
 
