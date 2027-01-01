@@ -6,7 +6,7 @@ CHECKS = [
         "orders with an unknown status",
         "SELECT COUNT(*) FROM fact_orders WHERE status NOT IN ('completed', 'cancelled', 'refunded')",
     ),
-    ("error", "orders dated in the future", "SELECT COUNT(*) FROM fact_orders WHERE order_ts > LOCALTIMESTAMP"),
+    ("error", "orders dated in the future", "SELECT COUNT(*) FROM fact_orders WHERE order_ts > now() AT TIME ZONE 'Asia/Baku'"),
     (
         "error",
         "orders whose date_key does not match order_ts",

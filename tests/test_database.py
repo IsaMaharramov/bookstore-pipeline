@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from pipeline.extract import DATA_DIR
 QUERY_DIR = Path(__file__).resolve().parent.parent / "sql" / "queries"
 MAIN_FILE = str(DATA_DIR / "orders_2026_08_10.csv")
 NEW_FILE = str(DATA_DIR / "orders_2026_11_01.csv")
+BAKU = timezone(timedelta(hours=4))
 
 
 def fetch(sql):
@@ -23,6 +25,15 @@ def scalar(sql):
 
 def run_query(name):
     return fetch((QUERY_DIR / name).read_text(encoding="utf-8"))
+
+
+def write_order(path, order_ts):
+    path.write_text(
+        "order_id,order_ts,customer_id,product_id,quantity,unit_price,status\n"
+        f"TEST1,{order_ts:%Y-%m-%d %H:%M:%S},C0001,P001,1,12.50,completed\n",
+        encoding="utf-8",
+    )
+    return str(path)
 
 
 def test_main_load_row_counts(database):
@@ -65,6 +76,18 @@ def test_failed_error_check_rolls_back_the_whole_load(database, monkeypatch):
         run.main([])
     assert scalar("SELECT to_regclass('public.fact_orders')") is None
     assert scalar("SELECT to_regclass('public.load_log')") is None
+
+
+def test_order_from_ten_minutes_ago_is_loaded(database, tmp_path):
+    ten_minutes_ago = datetime.now(BAKU) - timedelta(minutes=10)
+    run.main([write_order(tmp_path / "today.csv", ten_minutes_ago)])
+    assert scalar("SELECT COUNT(*) FROM fact_orders") == 1
+
+
+def test_order_from_tomorrow_is_refused(database, tmp_path):
+    tomorrow = datetime.now(BAKU) + timedelta(days=1)
+    with pytest.raises(run.QualityCheckFailed, match="orders dated in the future"):
+        run.main([write_order(tmp_path / "tomorrow.csv", tomorrow)])
 
 
 def test_q1_monthly_revenue(database):
