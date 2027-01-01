@@ -121,7 +121,7 @@ Checked and found clean:
 - No signup date is after the customer's first order, and every customer has at least one order.
 - After removing the copies, order IDs run from O000001 to O002400 with no gaps, so no orders are missing from the file.
 - Valid quantities are 1 to 4, with no outliers.
-- 99 names belong to more than one customer ID, 25 of them even in the same city. Their emails and signup dates are all different, so they are different people with common names, not duplicates. Emails are unique.
+- 99 names belong to more than one customer ID, 55 of them even in the same city. Their emails and signup dates are all different, so they are different people with common names, not duplicates. Emails are unique.
 
 Row reconciliation for the main file: 2,425 rows read − 25 duplicates − 18 rejected = 2,382 rows in `fact_orders` (1,943 completed, 253 cancelled, 186 refunded).
 
